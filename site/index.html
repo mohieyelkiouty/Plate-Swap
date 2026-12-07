@@ -1,0 +1,457 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Plate Swap</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow:wght@400;500&family=Barlow+Semi+Condensed:wght@600;700&display=swap" rel="stylesheet">
+<script src="https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/ort.webgpu.min.js"></script>
+<style>
+  :root{
+    --ink:#1d2229;
+    --muted:#5d6672;
+    --ground:#e9edf1;
+    --paper:#fbfbf8;
+    --plate-blue:#1456c9;
+    --plate-blue-dark:#0e3f96;
+    --line:#cdd4dc;
+    --focus:#ffb300;
+  }
+  *{box-sizing:border-box}
+  body{
+    margin:0; background:var(--ground); color:var(--ink);
+    font-family:"Barlow",system-ui,"Segoe UI",Arial,sans-serif; font-size:17px; line-height:1.5;
+  }
+  main{max-width:860px; margin:0 auto; padding:28px 18px 56px}
+  h1{
+    font-family:"Barlow Semi Condensed","Barlow",system-ui,sans-serif;
+    font-weight:700; font-size:clamp(2.2rem,6vw,3.2rem); line-height:1.05; margin:0 0 10px; letter-spacing:.2px;
+  }
+  .lede{margin:0 0 22px; max-width:60ch; color:var(--muted)}
+  .engine{margin:0 0 20px; font-size:15px; color:var(--muted)}
+  .bar{height:6px; background:#d3dae1; border-radius:3px; overflow:hidden; margin-top:6px}
+  .bar>div{height:100%; width:0; background:var(--plate-blue)}
+
+  /* the one distinctive element: the drop area is shaped like a plate */
+  .drop{
+    display:block; cursor:pointer; background:var(--paper);
+    border:3px solid var(--ink); border-radius:14px; overflow:hidden;
+    box-shadow:0 0 0 4px var(--ground), 0 0 0 5px var(--line);
+  }
+  .drop .band{
+    background:var(--plate-blue); color:#fff; padding:10px 18px;
+    font-family:"Barlow Semi Condensed",sans-serif; font-weight:600; font-size:1.25rem;
+    display:flex; justify-content:space-between; gap:12px;
+  }
+  .drop .body{padding:34px 18px 38px; text-align:center}
+  .drop .body strong{font-family:"Barlow Semi Condensed",sans-serif; font-size:1.7rem; font-weight:700; display:block}
+  .drop .body span{color:var(--muted)}
+  .drop.over{border-color:var(--plate-blue)}
+  .drop:focus-within{outline:3px solid var(--focus); outline-offset:4px}
+  .drop input{position:absolute; width:1px; height:1px; opacity:0}
+
+  .controls{display:grid; gap:16px; margin:26px 0 8px}
+  fieldset{border:0; padding:0; margin:0}
+  legend{font-weight:500; margin-bottom:8px}
+  .seg{display:inline-flex; border:2px solid var(--ink); border-radius:10px; overflow:hidden; background:var(--paper)}
+  .seg label{padding:9px 18px; cursor:pointer; font-weight:500}
+  .seg input{position:absolute; opacity:0; width:1px; height:1px}
+  .seg input:checked+span{background:var(--ink); color:#fff}
+  .seg label span{display:block; margin:-9px -18px; padding:9px 18px}
+  .seg input:focus-visible+span{outline:3px solid var(--focus); outline-offset:-3px}
+  .field label{display:block; font-weight:500; margin-bottom:6px}
+  input[type=range]{width:min(360px,100%)}
+  input[type=file].plain{font:inherit}
+  .actions{display:flex; flex-wrap:wrap; gap:12px; margin-top:6px}
+  button{
+    font:inherit; font-weight:500; padding:12px 22px; border-radius:10px; border:2px solid var(--ink);
+    background:var(--plate-blue); color:#fff; cursor:pointer;
+  }
+  button:hover:not(:disabled){background:var(--plate-blue-dark)}
+  button.quiet{background:var(--paper); color:var(--ink)}
+  button.quiet:hover:not(:disabled){background:#fff}
+  button:disabled{opacity:.45; cursor:default}
+  button:focus-visible{outline:3px solid var(--focus); outline-offset:3px}
+
+  .status{min-height:1.6em; margin:10px 0 14px; font-weight:500}
+  .result{display:none}
+  .result.on{display:block}
+  canvas{display:block; width:100%; height:auto; border:2px solid var(--ink); border-radius:10px; background:#fff}
+  .note{margin-top:30px; font-size:15px; color:var(--muted); max-width:62ch}
+  @media (max-width:520px){ .drop .body{padding:26px 14px 30px} }
+</style>
+</head>
+<body>
+<main>
+  <h1>Plate Swap</h1>
+  <p class="lede">Hide the license plate in a car photo, or replace it with your logo. Your photos never leave your device.</p>
+  <div class="engine"><span id="engine">Starting…</span><div class="bar" id="barWrap"><div id="fill"></div></div></div>
+
+  <label class="drop" id="drop">
+    <div class="band"><span>EGYPT</span><span dir="rtl" lang="ar">مصر</span></div>
+    <div class="body"><strong>Choose a car photo</strong><span>or drop one here</span></div>
+    <input type="file" id="photo" accept="image/*">
+  </label>
+
+  <div class="controls">
+    <fieldset>
+      <legend>What should happen to the plate?</legend>
+      <div class="seg">
+        <label><input type="radio" name="mode" value="blur" checked><span>Blur it</span></label>
+        <label><input type="radio" name="mode" value="brand"><span>Replace with my logo</span></label>
+      </div>
+    </fieldset>
+    <div class="field" id="blurField">
+      <label for="strength">Blur strength</label>
+      <input type="range" id="strength" min="0.03" max="0.09" step="0.005" value="0.05">
+    </div>
+    <div class="field" id="logoField" hidden>
+      <label for="logo">Your logo (a PNG with a transparent background looks best)</label>
+      <input type="file" id="logo" class="plain" accept="image/*">
+    </div>
+    <div class="actions">
+      <button id="run" disabled>Blur the plate</button>
+      <button id="dl" class="quiet" disabled>Download image</button>
+    </div>
+  </div>
+
+  <div class="status" id="status" role="status" aria-live="polite"></div>
+  <div class="result" id="result"><canvas id="out"></canvas></div>
+
+  <p class="note">The plate finder is a YOLO model trained on Egyptian plates. It runs inside this page, using your graphics chip when the browser allows it. Large photos are scaled down to 3000 pixels on the longest side.</p>
+</main>
+
+<script>
+// ---- settings -------------------------------------------------------------
+// The model (about 100 MB) is split into small files inside /model, so every file stays under
+// Cloudflare's 25 MiB limit. The page downloads and joins them, then keeps the result in the browser.
+const MANIFEST_URL = 'model/manifest.json';
+const SIZE = 640, CONF = 0.25, IOU = 0.45, MAX_SIDE = 3000;
+
+const $ = id => document.getElementById(id);
+ort.env.wasm.wasmPaths = 'https://cdn.jsdelivr.net/npm/onnxruntime-web@1.20.1/dist/';
+
+let sess = null, provider = '', srcCanvas = null, logo = null;
+const setStatus = t => { $('status').textContent = t; };
+const setEngine = t => { $('engine').textContent = t; };
+
+// ---- model loading (downloaded once, then kept in the browser cache) ------------
+async function fetchModel() {
+  const mres = await fetch(MANIFEST_URL, { cache: 'no-cache' });
+  if (!mres.ok) throw new Error('The plate finder files could not be found (error ' + mres.status + ').');
+  const manifest = await mres.json();
+  const cacheName = 'plate-swap-model-v2', key = '/__model/' + manifest.version;
+  try {
+    const cache = await caches.open(cacheName);
+    const hit = await cache.match(key);
+    if (hit) { setEngine('Loading the plate finder from this device…'); return await hit.arrayBuffer(); }
+  } catch (_) {}
+  const buf = new Uint8Array(manifest.size); let got = 0;
+  for (const part of manifest.parts) {
+    const res = await fetch('model/' + part.name);
+    if (!res.ok) throw new Error('The plate finder could not be downloaded (error ' + res.status + ').');
+    const reader = res.body.getReader();
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (got + value.length > buf.length) throw new Error('The plate finder download is corrupted. Reload the page to try again.');
+      buf.set(value, got); got += value.length;
+      $('fill').style.width = (100 * got / manifest.size) + '%';
+      setEngine('Downloading the plate finder: ' + (got / 1e6).toFixed(0) + ' of ' + (manifest.size / 1e6).toFixed(0) + ' MB (only the first time)');
+    }
+  }
+  if (got !== manifest.size) throw new Error('The plate finder download was incomplete. Reload the page to try again.');
+  try {
+    const cache = await caches.open(cacheName);
+    await cache.put(key, new Response(buf.buffer));
+    const old = await cache.keys();
+    for (const k of old) if (!k.url.endsWith(key)) await cache.delete(k);
+  } catch (_) {}
+  return buf.buffer;
+}
+
+async function init() {
+  try {
+    const buf = await fetchModel();
+    setEngine('Starting the plate finder…');
+    for (const ep of ['webgpu', 'wasm']) {
+      try {
+        sess = await ort.InferenceSession.create(new Uint8Array(buf), { executionProviders: [ep] });
+        provider = ep; break;
+      } catch (e) { console.warn(ep + ' failed', e); }
+    }
+    if (!sess) throw new Error('This browser could not start the plate finder. Try the latest Chrome, Edge or Safari.');
+    // warm-up so the first real photo is not slow
+    await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', new Float32Array(3 * SIZE * SIZE), [1, 3, SIZE, SIZE]) });
+    $('barWrap').style.display = 'none';
+    setEngine('Plate finder ready' + (provider === 'webgpu' ? ' (using your graphics chip).' : ' (running on the processor, so large photos take a few seconds).'));
+    updateRun();
+  } catch (e) { setEngine(e.message); }
+}
+
+// ---- photo + logo input ---------------------------------------------------
+async function loadPhoto(file) {
+  try {
+    const bmp = await createImageBitmap(file);
+    const s = Math.min(1, MAX_SIDE / Math.max(bmp.width, bmp.height));
+    srcCanvas = document.createElement('canvas');
+    srcCanvas.width = Math.round(bmp.width * s); srcCanvas.height = Math.round(bmp.height * s);
+    srcCanvas.getContext('2d').drawImage(bmp, 0, 0, srcCanvas.width, srcCanvas.height);
+    const out = $('out'); out.width = srcCanvas.width; out.height = srcCanvas.height;
+    out.getContext('2d', { willReadFrequently: true }).drawImage(srcCanvas, 0, 0);
+    $('result').classList.add('on'); $('dl').disabled = true; setStatus('');
+    updateRun();
+  } catch (e) { setStatus('That file could not be opened as an image. Try a JPG or PNG.'); }
+}
+
+async function setLogo(file) {
+  if (!file) { logo = null; return; }
+  try {
+    const bmp = await createImageBitmap(file);
+    const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height;
+    const x = c.getContext('2d', { willReadFrequently: true }); x.drawImage(bmp, 0, 0);
+    const d = x.getImageData(0, 0, c.width, c.height).data;
+    let aMin = 255;
+    for (let i = 3; i < d.length; i += 4) if (d[i] < aMin) aMin = d[i];
+    const useAlpha = aMin < 250;
+    let x0 = c.width, y0 = c.height, x1 = -1, y1 = -1;
+    for (let y = 0; y < c.height; y++) for (let xx = 0; xx < c.width; xx++) {
+      const i = (y * c.width + xx) * 4;
+      const on = useAlpha ? d[i + 3] > 10 : Math.min(d[i], d[i + 1], d[i + 2]) < 235;
+      if (on) { if (xx < x0) x0 = xx; if (xx > x1) x1 = xx; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    }
+    if (x1 < 0) { x0 = 0; y0 = 0; x1 = c.width - 1; y1 = c.height - 1; }
+    logo = { cv: c, x: x0, y: y0, w: x1 - x0 + 1, h: y1 - y0 + 1 };
+  } catch (e) { logo = null; setStatus('That logo could not be opened. Try a PNG.'); }
+}
+
+// ---- detection ------------------------------------------------------------
+async function detect(cv) {
+  const W = cv.width, H = cv.height, r = Math.min(SIZE / W, SIZE / H);
+  const nw = Math.round(W * r), nh = Math.round(H * r);
+  const left = Math.floor((SIZE - nw) / 2), top = Math.floor((SIZE - nh) / 2);
+  const lb = document.createElement('canvas'); lb.width = lb.height = SIZE;
+  const g = lb.getContext('2d', { willReadFrequently: true });
+  g.fillStyle = 'rgb(114,114,114)'; g.fillRect(0, 0, SIZE, SIZE);
+  g.drawImage(cv, left, top, nw, nh);
+  const d = g.getImageData(0, 0, SIZE, SIZE).data, n = SIZE * SIZE, x = new Float32Array(3 * n);
+  for (let i = 0; i < n; i++) { x[i] = d[i * 4] / 255; x[n + i] = d[i * 4 + 1] / 255; x[2 * n + i] = d[i * 4 + 2] / 255; }
+  const res = await sess.run({ [sess.inputNames[0]]: new ort.Tensor('float32', x, [1, 3, SIZE, SIZE]) });
+  const out = res[sess.outputNames[0]], N = out.dims[2], D = out.data, boxes = [];
+  for (let i = 0; i < N; i++) {
+    const s = D[4 * N + i];
+    if (s > CONF) {
+      const cx = D[i], cy = D[N + i], w = D[2 * N + i], h = D[3 * N + i];
+      boxes.push({ x1: cx - w / 2, y1: cy - h / 2, x2: cx + w / 2, y2: cy + h / 2, s });
+    }
+  }
+  boxes.sort((a, b) => b.s - a.s);
+  const iou = (a, b) => {
+    const ix = Math.max(0, Math.min(a.x2, b.x2) - Math.max(a.x1, b.x1));
+    const iy = Math.max(0, Math.min(a.y2, b.y2) - Math.max(a.y1, b.y1));
+    const u = ix * iy;
+    return u / ((a.x2 - a.x1) * (a.y2 - a.y1) + (b.x2 - b.x1) * (b.y2 - b.y1) - u);
+  };
+  const keep = [];
+  for (const b of boxes) if (keep.every(k => iou(k, b) < IOU)) keep.push(b);
+  const cl = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  return keep
+    .map(b => ({ x1: cl((b.x1 - left) / r, 0, W), y1: cl((b.y1 - top) / r, 0, H),
+                 x2: cl((b.x2 - left) / r, 0, W), y2: cl((b.y2 - top) / r, 0, H), s: b.s }))
+    .filter(b => b.x2 - b.x1 >= 12 && b.y2 - b.y1 >= 6);
+}
+
+// ---- image helpers --------------------------------------------------------
+// Window average (zero padded), horizontal then vertical.
+function boxSum(src, w, h, r) {
+  const tmp = new Float32Array(w * h), out = new Float32Array(w * h), k = 2 * r + 1;
+  for (let y = 0; y < h; y++) {
+    let s = 0; const o = y * w;
+    for (let x = 0; x <= r && x < w; x++) s += src[o + x];
+    for (let x = 0; x < w; x++) {
+      tmp[o + x] = s / k;
+      const add = x + r + 1, rem = x - r;
+      if (add < w) s += src[o + add];
+      if (rem >= 0) s -= src[o + rem];
+    }
+  }
+  for (let x = 0; x < w; x++) {
+    let s = 0;
+    for (let y = 0; y <= r && y < h; y++) s += tmp[y * w + x];
+    for (let y = 0; y < h; y++) {
+      out[y * w + x] = s / k;
+      const add = y + r + 1, rem = y - r;
+      if (add < h) s += tmp[add * w + x];
+      if (rem >= 0) s -= tmp[rem * w + x];
+    }
+  }
+  return out;
+}
+const blur3 = (a, w, h, r) => boxSum(boxSum(boxSum(a, w, h, r), w, h, r), w, h, r);
+
+// Blur that only uses pixels inside the mask, so colours from the bumper never bleed in.
+function maskedBlur(rgba, w, h, mask, r) {
+  const n = w * h, ch = [new Float32Array(n), new Float32Array(n), new Float32Array(n)];
+  for (let i = 0; i < n; i++) {
+    const m = mask[i];
+    ch[0][i] = rgba[i * 4] * m; ch[1][i] = rgba[i * 4 + 1] * m; ch[2][i] = rgba[i * 4 + 2] * m;
+  }
+  const den = blur3(mask, w, h, r), b = ch.map(a => blur3(a, w, h, r));
+  const out = new Uint8ClampedArray(n * 4);
+  for (let i = 0; i < n; i++) {
+    const k = Math.max(den[i], 1e-3);
+    out[i * 4] = b[0][i] / k; out[i * 4 + 1] = b[1][i] / k; out[i * 4 + 2] = b[2][i] / k; out[i * 4 + 3] = 255;
+  }
+  return out;
+}
+function featherAlpha(mask, w, h, r) {
+  const a = boxSum(boxSum(mask, w, h, r), w, h, r);
+  for (let i = 0; i < a.length; i++) a[i] = Math.min(1, Math.max(0, a[i]));
+  return a;
+}
+function rectMask(w, h, x, y, rw, rh) {
+  const m = new Float32Array(w * h);
+  const x0 = Math.max(0, Math.round(x)), x1 = Math.min(w, Math.round(x + rw));
+  const y0 = Math.max(0, Math.round(y)), y1 = Math.min(h, Math.round(y + rh));
+  for (let yy = y0; yy < y1; yy++) for (let xx = x0; xx < x1; xx++) m[yy * w + xx] = 1;
+  return m;
+}
+function gauss() {
+  let u = 0; while (!u) u = Math.random();
+  return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * Math.random());
+}
+function composite(px, eff, alpha, grain) {
+  for (let i = 0, n = alpha.length; i < n; i++) {
+    const a = alpha[i]; if (a <= 0.003) continue;
+    const nz = gauss() * grain, j = i * 4;
+    px[j] = px[j] * (1 - a) + (eff[j] + nz) * a;
+    px[j + 1] = px[j + 1] * (1 - a) + (eff[j + 1] + nz) * a;
+    px[j + 2] = px[j + 2] * (1 - a) + (eff[j + 2] + nz) * a;
+  }
+}
+function roiOf(W, H, b) {
+  const bw = b.x2 - b.x1, bh = b.y2 - b.y1, m = Math.round(bw * 0.15);
+  const X1 = Math.max(0, Math.floor(b.x1 - m)), Y1 = Math.max(0, Math.floor(b.y1 - m));
+  const X2 = Math.min(W, Math.ceil(b.x2 + m)), Y2 = Math.min(H, Math.ceil(b.y2 + m));
+  return { X1, Y1, w: X2 - X1, h: Y2 - Y1, bx: b.x1 - X1, by: b.y1 - Y1, bw, bh };
+}
+
+// ---- the two modes --------------------------------------------------------
+function blurPlate(ctx, W, H, b, strength) {
+  const g = roiOf(W, H, b), ix = g.bw * 0.02, iy = g.bh * 0.02;
+  const mask = rectMask(g.w, g.h, g.bx + ix, g.by + iy, g.bw - 2 * ix, g.bh - 2 * iy);
+  const id = ctx.getImageData(g.X1, g.Y1, g.w, g.h), px = id.data;
+  const r = Math.max(2, Math.round(g.bw * strength * 0.5));
+  const eff = maskedBlur(px, g.w, g.h, mask, r);
+  const alpha = featherAlpha(mask, g.w, g.h, Math.max(1, Math.round(g.bw * 0.006)));
+  composite(px, eff, alpha, 2.5);
+  ctx.putImageData(id, g.X1, g.Y1);
+}
+
+function makeCard(w, h) {
+  const c = document.createElement('canvas'); c.width = Math.max(2, Math.round(w)); c.height = Math.max(2, Math.round(h));
+  const x = c.getContext('2d');
+  x.fillStyle = 'rgb(245,245,240)'; x.fillRect(0, 0, c.width, c.height);
+  const bd = Math.max(3, Math.round(c.height * 0.025));
+  x.strokeStyle = 'rgb(35,35,35)'; x.lineWidth = bd;
+  x.beginPath();
+  if (x.roundRect) x.roundRect(bd / 2, bd / 2, c.width - bd, c.height - bd, c.height * 0.06);
+  else x.rect(bd / 2, bd / 2, c.width - bd, c.height - bd);
+  x.stroke();
+  if (logo) {
+    const s = Math.min(c.width * 0.82 / logo.w, c.height * 0.76 / logo.h);
+    const dw = logo.w * s, dh = logo.h * s;
+    x.drawImage(logo.cv, logo.x, logo.y, logo.w, logo.h, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+  } else {
+    x.fillStyle = 'rgb(35,35,35)'; x.textAlign = 'center'; x.textBaseline = 'middle';
+    x.font = '700 ' + Math.round(c.height * 0.22) + 'px "Barlow Semi Condensed", Arial, sans-serif';
+    x.fillText('YOUR LOGO', c.width / 2, c.height / 2);
+  }
+  return c;
+}
+
+function brandPlate(ctx, W, H, b) {
+  const g = roiOf(W, H, b);
+  const id = ctx.getImageData(g.X1, g.Y1, g.w, g.h), px = id.data;
+
+  // match the light on the real plate: take bright pixels from inside the box
+  const rs = [], gs = [], bs = [];
+  const xa = Math.max(0, Math.floor(g.bx)), xb = Math.min(g.w, Math.ceil(g.bx + g.bw));
+  const ya = Math.max(0, Math.floor(g.by)), yb = Math.min(g.h, Math.ceil(g.by + g.bh));
+  for (let y = ya; y < yb; y += 3) for (let x = xa; x < xb; x += 3) {
+    const i = (y * g.w + x) * 4; rs.push(px[i]); gs.push(px[i + 1]); bs.push(px[i + 2]);
+  }
+  const p80 = a => { a.sort((u, v) => u - v); return a.length ? a[Math.floor(a.length * 0.8)] : 245; };
+  const gain = [p80(rs), p80(gs), p80(bs)].map(v => Math.min(1.05, Math.max(0.35, v / 245)));
+
+  const card = makeCard(g.bw, g.bh);
+  const lay = document.createElement('canvas'); lay.width = g.w; lay.height = g.h;
+  const lc = lay.getContext('2d', { willReadFrequently: true });
+  lc.drawImage(card, g.bx, g.by, g.bw, g.bh);
+  const ld = lc.getImageData(0, 0, g.w, g.h).data;
+  const mask = new Float32Array(g.w * g.h);
+  for (let i = 0; i < mask.length; i++) {
+    mask[i] = ld[i * 4 + 3] > 128 ? 1 : 0;
+    ld[i * 4] *= gain[0]; ld[i * 4 + 1] *= gain[1]; ld[i * 4 + 2] *= gain[2];
+  }
+  const eff = maskedBlur(ld, g.w, g.h, mask, Math.max(1, Math.round(g.bw / 500)));
+  const alpha = featherAlpha(mask, g.w, g.h, Math.max(1, Math.round(g.bw * 0.004)));
+  composite(px, eff, alpha, 2.5);
+  ctx.putImageData(id, g.X1, g.Y1);
+}
+
+// ---- wiring -----------------------------------------------------------------
+const mode = () => document.querySelector('input[name=mode]:checked').value;
+function updateRun() {
+  $('run').disabled = !(sess && srcCanvas);
+  $('run').textContent = mode() === 'blur' ? 'Blur the plate' : 'Add my logo to the plate';
+}
+document.querySelectorAll('input[name=mode]').forEach(r => r.addEventListener('change', () => {
+  $('blurField').hidden = mode() !== 'blur';
+  $('logoField').hidden = mode() !== 'brand';
+  updateRun();
+}));
+
+$('photo').addEventListener('change', e => { const f = e.target.files[0]; if (f) loadPhoto(f); });
+$('logo').addEventListener('change', e => setLogo(e.target.files[0]));
+const drop = $('drop');
+['dragenter', 'dragover'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(t => drop.addEventListener(t, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if (f) loadPhoto(f); });
+
+$('run').addEventListener('click', async () => {
+  $('run').disabled = true; $('dl').disabled = true; setStatus('Looking for plates…');
+  try {
+    const W = srcCanvas.width, H = srcCanvas.height;
+    const boxes = await detect(srcCanvas);
+    const out = $('out'); out.width = W; out.height = H;
+    const ctx = out.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(srcCanvas, 0, 0);
+    if (!boxes.length) { setStatus('No plate found. Try a sharper photo, or one taken closer to the car.'); return; }
+    const m = mode(), strength = +$('strength').value;
+    for (const b of boxes) {
+      await new Promise(r => setTimeout(r, 0));
+      if (m === 'blur') blurPlate(ctx, W, H, b, strength); else brandPlate(ctx, W, H, b);
+    }
+    $('dl').disabled = false;
+    setStatus(boxes.length === 1 ? 'Done. 1 plate processed.' : 'Done. ' + boxes.length + ' plates processed.');
+  } catch (e) {
+    setStatus('Something went wrong: ' + e.message);
+  } finally { updateRun(); }
+});
+
+$('dl').addEventListener('click', () => {
+  $('out').toBlob(blob => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = 'plate-swap.jpg'; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  }, 'image/jpeg', 0.92);
+});
+
+updateRun();
+init();
+</script>
+</body>
+</html>
